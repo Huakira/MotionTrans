@@ -1,0 +1,22 @@
+.DS_Store
+
+# SwiftPM
+.build/
+.swiftpm/
+
+# Xcode local state and build products
+DerivedData/
+build/
+iOS/build/
+iOS/build-device/
+iOS/dist/
+*.xcuserstate
+xcuserdata/
+*.moved-aside
+
+# macOS app packaging output
+dist/
+
+# 个人测试样本（含真实拍摄 EXIF，不上传）
+测试/
+测试_LivePhoto/
