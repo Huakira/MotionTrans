@@ -1,0 +1,39 @@
+name: MotionTrans
+options:
+  bundleIdPrefix: local.motiontrans
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+targets:
+  MotionTrans:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+      - path: ../Sources/MotionTrans
+        excludes:
+          - "CLI.swift"
+          - "main.swift"
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: MotionTrans
+        CFBundleShortVersionString: "0.1.0"
+        CFBundleVersion: "1"
+        LSRequiresIPhoneOS: true
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        NSPhotoLibraryUsageDescription: 需要访问照片图库以导入生成的 Live Photo。
+        NSPhotoLibraryAddUsageDescription: 需要把转换后的 Live Photo 添加到照片图库。
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: local.motiontrans.ios
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "1"
+        SWIFT_VERSION: "5.0"
+        CODE_SIGN_STYLE: Automatic
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
