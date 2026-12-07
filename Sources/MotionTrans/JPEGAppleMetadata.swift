@@ -166,7 +166,7 @@ struct JPEGAppleMetadata {
 
     func readContentIdentifier(from data: Data) -> String? {
         guard let maker = makerNoteLocation(in: data) else { return nil }
-        let bytes = data.subdata(in: maker.valueOffset..<maker.valueOffset + maker.count)
+        let bytes = data.subdata(in: maker.valueOffset..<maker.valueOffset + maker.byteCount)
         return parseAppleMakerNote(bytes, littleEndian: maker.littleEndian)
     }
 
@@ -201,7 +201,7 @@ struct JPEGAppleMetadata {
     private struct MakerLocation {
         var entryOffset: Int
         var valueOffset: Int
-        var count: Int
+        var byteCount: Int
         var littleEndian: Bool
     }
 
@@ -211,14 +211,42 @@ struct JPEGAppleMetadata {
             try insertMakerNote(in: &data, apple: apple)
             return
         }
-        guard apple.count <= maker.count else {
-            throw AppError.message("existing MakerNote storage is too small for Apple asset identifier")
+        guard apple.count <= maker.byteCount else {
+            try expandMakerNote(in: &data, maker: maker, apple: apple)
+            return
         }
+        data.writeUInt16(7, at: maker.entryOffset + 2, littleEndian: maker.littleEndian)
         data.writeUInt32(UInt32(apple.count), at: maker.entryOffset + 4, littleEndian: maker.littleEndian)
         data.replaceSubrange(maker.valueOffset..<maker.valueOffset + apple.count, with: apple)
-        if apple.count < maker.count {
-            data.replaceSubrange(maker.valueOffset + apple.count..<maker.valueOffset + maker.count, with: Data(repeating: 0, count: maker.count - apple.count))
+        if apple.count < maker.byteCount {
+            data.replaceSubrange(maker.valueOffset + apple.count..<maker.valueOffset + maker.byteCount, with: Data(repeating: 0, count: maker.byteCount - apple.count))
         }
+    }
+
+    // 旧 MakerNote（例如跨端互传留下的 10 字节空壳或 <=4 字节内联值）空间不足时，
+    // 将新 Apple MakerNote 安全追加到 EXIF APP1 末尾并更新原 0x927c 条目，不移动原有 TIFF 偏移。
+    private func expandMakerNote(in data: inout Data, maker: MakerLocation, apple: Data) throws {
+        guard let exif = firstExifSegment(in: data) else {
+            throw AppError.message("JPEG Exif segment not found; cannot expand Apple MakerNote")
+        }
+        let segmentOffset = exif.payloadOffset - 4
+        let tiff = exif.payloadOffset + 6
+        let payloadEnd = exif.payloadOffset + exif.payloadLength
+
+        let newPayloadLength = exif.payloadLength + apple.count
+        guard newPayloadLength + 2 <= Int(UInt16.max) else {
+            throw AppError.message("JPEG Exif segment is too large after expanding Apple MakerNote")
+        }
+
+        if maker.byteCount > 4, maker.valueOffset >= tiff, maker.valueOffset + maker.byteCount <= payloadEnd {
+            data.replaceSubrange(maker.valueOffset..<maker.valueOffset + maker.byteCount, with: Data(repeating: 0, count: maker.byteCount))
+        }
+
+        data.replaceSubrange(payloadEnd..<payloadEnd, with: apple)
+        data.writeUInt16(7, at: maker.entryOffset + 2, littleEndian: maker.littleEndian)
+        data.writeUInt32(UInt32(apple.count), at: maker.entryOffset + 4, littleEndian: maker.littleEndian)
+        data.writeUInt32(UInt32(payloadEnd - tiff), at: maker.entryOffset + 8, littleEndian: maker.littleEndian)
+        data.writeUInt16(UInt16(newPayloadLength + 2), at: segmentOffset + 2, littleEndian: false)
     }
 
     private func insertMakerNote(in data: inout Data, apple: Data) throws {
@@ -301,10 +329,13 @@ struct JPEGAppleMetadata {
         guard let maker = findIFDEntry(tag: 0x927c, ifdOffset: exifIFD, data: data, littleEndian: little) else {
             return nil
         }
-        let count = Int(maker.count)
-        let valueOffset = count <= 4 ? maker.entryOffset + 8 : tiff + Int(maker.valueOrOffset)
-        guard valueOffset >= 0, valueOffset + count <= data.count else { return nil }
-        return MakerLocation(entryOffset: maker.entryOffset, valueOffset: valueOffset, count: count, littleEndian: little)
+        let type = data.uint16(at: maker.entryOffset + 2, littleEndian: little) ?? 0
+        let computedBytes = tiffValueByteCount(type: type, count: maker.count)
+        let byteCount = computedBytes > 0 ? Int(computedBytes) : Int(maker.count)
+        let valueOffset = byteCount <= 4 ? maker.entryOffset + 8 : tiff + Int(maker.valueOrOffset)
+        let payloadEnd = exif.payloadOffset + exif.payloadLength
+        guard valueOffset >= 0, valueOffset + byteCount <= payloadEnd else { return nil }
+        return MakerLocation(entryOffset: maker.entryOffset, valueOffset: valueOffset, byteCount: byteCount, littleEndian: little)
     }
 
     private struct IFDEntry {

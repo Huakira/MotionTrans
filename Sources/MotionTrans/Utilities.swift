@@ -55,11 +55,36 @@ extension Data {
 }
 
 #if os(macOS)
+private final class PipeCollector: @unchecked Sendable {
+    private let handle: FileHandle
+    private let lock = NSLock()
+    private var data = Data()
+
+    init(handle: FileHandle) {
+        self.handle = handle
+    }
+
+    func collect() {
+        let collected = handle.readDataToEndOfFile()
+        lock.lock()
+        data = collected
+        lock.unlock()
+    }
+
+    func value() -> Data {
+        lock.lock()
+        defer { lock.unlock() }
+        return data
+    }
+}
+
 struct Shell {
     static func run(_ launchPath: String, _ arguments: [String]) throws -> String {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: launchPath)
         process.arguments = arguments
+        // 防止 ffmpeg 等子进程在后台/无 TTY 环境下阻塞读取 stdin 而永久挂起
+        process.standardInput = FileHandle.nullDevice
 
         let stdout = Pipe()
         let stderr = Pipe()
@@ -67,10 +92,27 @@ struct Shell {
         process.standardError = stderr
 
         try process.run()
+
+        // 先并发抽干输出管道再等待退出，避免输出超过管道缓冲区时产生死锁
+        let outCollector = PipeCollector(handle: stdout.fileHandleForReading)
+        let errCollector = PipeCollector(handle: stderr.fileHandleForReading)
+        let ioGroup = DispatchGroup()
+        ioGroup.enter()
+        DispatchQueue.global().async {
+            outCollector.collect()
+            ioGroup.leave()
+        }
+        ioGroup.enter()
+        DispatchQueue.global().async {
+            errCollector.collect()
+            ioGroup.leave()
+        }
+
+        ioGroup.wait()
         process.waitUntilExit()
 
-        let out = String(data: stdout.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-        let err = String(data: stderr.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        let out = String(data: outCollector.value(), encoding: .utf8) ?? ""
+        let err = String(data: errCollector.value(), encoding: .utf8) ?? ""
         guard process.terminationStatus == 0 else {
             throw AppError.message("\(launchPath) failed: \(err.isEmpty ? out : err)")
         }
